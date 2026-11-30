@@ -62,5 +62,5 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: Cam Sợ Vợ 1.0.${{ github.run_number }}
           body: Bấm vào CamSoVo.apk bên dưới để tải về điện thoại Android, rồi mở file để cài.
-          files: out/CamSoVo.*
+          files: out/*
           make_latest: true
