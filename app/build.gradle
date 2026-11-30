@@ -4,12 +4,12 @@ plugins {
 
 android {
     namespace 'vn.camsovo'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId 'vn.camsovo'
         minSdk 29
-        targetSdk 34
+        targetSdk 36   // CH Play yêu cầu API 36
         versionCode Integer.parseInt(System.getenv('VERSION_CODE') ?: '1')
         versionName "1.0." + (System.getenv('VERSION_CODE') ?: '1')
     }

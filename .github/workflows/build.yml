@@ -1,4 +1,4 @@
-name: Đóng gói APK
+name: Đóng gói APK và AAB
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.13'
 
       - name: Chuẩn bị khóa ký
         env:
@@ -44,8 +44,16 @@ jobs:
           KEY_ALIAS: camsovo
           VERSION_CODE: ${{ github.run_number }}
         run: |
-          gradle --no-daemon assembleRelease
           mkdir -p out
+          if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then
+            # Có khóa cố định: đóng gói cả APK và AAB (AAB để tải lên CH Play)
+            gradle --no-daemon assembleRelease bundleRelease
+            cp app/build/outputs/bundle/release/app-release.aab out/CamSoVo.aab
+          else
+            # Chưa có khóa cố định: chỉ đóng gói APK để cài thử, KHÔNG tạo AAB
+            echo "::warning::Chưa có khóa ký cố định (KEYSTORE_B64) nên không tạo file AAB cho CH Play."
+            gradle --no-daemon assembleRelease
+          fi
           cp app/build/outputs/apk/release/app-release.apk out/CamSoVo.apk
 
       - name: Phát hành bản tải về
@@ -54,5 +62,5 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: Cam Sợ Vợ 1.0.${{ github.run_number }}
           body: Bấm vào CamSoVo.apk bên dưới để tải về điện thoại Android, rồi mở file để cài.
-          files: out/CamSoVo.apk
+          files: out/CamSoVo.*
           make_latest: true
