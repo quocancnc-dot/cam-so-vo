@@ -50,9 +50,9 @@ jobs:
             gradle --no-daemon assembleRelease bundleRelease
             cp app/build/outputs/bundle/release/app-release.aab out/CamSoVo.aab
           else
-            # Chưa có khóa cố định: chỉ đóng gói APK để cài thử, KHÔNG tạo AAB
-            echo "::warning::Chưa có khóa ký cố định (KEYSTORE_B64) nên không tạo file AAB cho CH Play."
-            gradle --no-daemon assembleRelease
+            # Chưa có khóa cố định trên GitHub: AAB ký tạm, phải ký lại bằng khóa tải lên trước khi đưa lên CH Play
+            gradle --no-daemon assembleRelease bundleRelease
+            cp app/build/outputs/bundle/release/app-release.aab out/CamSoVo-chua-ky-chinh-thuc.aab
           fi
           cp app/build/outputs/apk/release/app-release.apk out/CamSoVo.apk
 
