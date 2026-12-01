@@ -6,7 +6,7 @@ const A = window.Android || null;                    /* cầu nối sang Android
 const MODES = {full:'Toàn thân', half:'Nửa người', face:'Cận mặt'};
 
 /* ---------- cài đặt (nhớ trong máy) ---------- */
-const CFG = Object.assign({mode:'auto', vmode:0, style:1, beauty:1, auto:true}, load());
+const CFG = Object.assign({mode:'auto', vmode:0, style:1, beauty:1, auto:true, bokeh:1}, load());
 function load(){ try { return JSON.parse(localStorage.getItem('csv_cfg') || '{}'); } catch(e){ return {}; } }
 function save(){ try { localStorage.setItem('csv_cfg', JSON.stringify(CFG)); } catch(e){} }
 
@@ -56,7 +56,7 @@ async function startCamera(){
     specTable();
     loop();
     loadFace();
-    setTimeout(()=>{ bubble('Nhớ lau ống kính phía sau trước khi chụp nha anh!'); say('Chào anh. Em cài máy xong rồi. Nhớ lau ống kính phía sau nha. Anh cứ giơ máy lên, em nhắc gì làm nấy, chị cười là em tự chụp.', true); }, 600);
+    setTimeout(()=>{ bubble('Nhớ lau ống kính phía sau trước khi chụp nha anh!'); say('Chào anh. Em cài máy xong rồi. Nhớ lau ống kính phía sau nha. Anh cứ giơ máy lên, em nhắc gì làm nấy, khung xanh là em tự chụp luôn.', true); }, 600);
   } catch(e){
     $('#start').hidden = false;
     $('#startMsg').textContent = 'Chưa mở được camera. Anh bấm "Mở camera" và chọn Cho phép. Nếu đã từ chối, vào Cài đặt điện thoại > Ứng dụng > Cam Sợ Vợ > Quyền > Camera.';
@@ -71,15 +71,6 @@ async function tune(){
   if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
   try { await track.applyConstraints({advanced:[adv]}); } catch(e){}
 }
-let zoomAt = 0;
-async function zoomBy(f){
-  if (!caps.zoom || !track || Date.now() - zoomAt < 1300) return false;
-  const cur = (track.getSettings().zoom) || caps.zoom.min || 1;
-  const z = Math.max(caps.zoom.min, Math.min(Math.min(caps.zoom.max, 4), cur * f));
-  if (Math.abs(z - cur) < .05) return false;
-  zoomAt = Date.now();
-  try { await track.applyConstraints({advanced:[{zoom:z}]}); return true; } catch(e){ return false; }
-}
 function specTable(){
   const st = track ? track.getSettings() : {};
   const rows = [
@@ -88,7 +79,7 @@ function specTable(){
     ['Bù sáng', caps.exposureCompensation ? `${(+caps.exposureCompensation.min).toFixed(1)} đến +${(+caps.exposureCompensation.max).toFixed(1)} EV` : 'tự động'],
     ['Lấy nét', caps.focusMode ? caps.focusMode.join(', ') : 'tự động'],
     ['Đèn flash', caps.torch ? 'có' : 'không dùng'],
-    ['Đã tự cài', 'giảm sáng −0,3 · lấy nét liên tục · tự zoom khi cần · chụp 5 tấm chọn 1']
+    ['Đã tự cài', 'giảm sáng −0,3 · lấy nét liên tục · chụp 3 tấm chọn 1 · xóa phông chân dung · ghép khung khi tối']
   ];
   $('#spec').innerHTML = rows.map(r=>`<tr><td>${r[0]}</td><td>${String(r[1]).replace(/[<>&]/g,'')}</td></tr>`).join('');
 }
@@ -107,8 +98,10 @@ async function loadFace(){
     const mp = await import(V + '/vision_bundle.mjs');
     const files = await mp.FilesetResolver.forVisionTasks(V + '/wasm');
     const opts = d => ({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate:d}, runningMode:'VIDEO', numFaces:1, outputFaceBlendshapes:true});
-    try { faceLm = await mp.FaceLandmarker.createFromOptions(files, opts('GPU')); } catch(e){ faceLm = await mp.FaceLandmarker.createFromOptions(files, opts('CPU')); }
+    /* dùng CPU để không tranh bộ xử lý đồ họa với camera (tránh treo hình) */
+    try { faceLm = await mp.FaceLandmarker.createFromOptions(files, opts('CPU')); } catch(e){ faceLm = await mp.FaceLandmarker.createFromOptions(files, opts('GPU')); }
     faceReady = true;
+    loadSeg(mp, files);
   } catch(e){ faceReady = false; }
 }
 /* vùng cắt 9:16 ở giữa khung video */
@@ -154,6 +147,8 @@ function measure(v){
 }
 
 /* ---------- chấm: đỏ = phải nhắc, vàng = máy tự sửa ---------- */
+/* có "độ trễ" (hysteresis) để lời nhắc không nhảy qua lại khi số đo dao động */
+const HY = {tilt:false, high:false, halfOff:false, low:false};
 function evaluate(){
   const I = [], red = (cat,ar,sh,lg,env)=>I.push({sev:'red',cat,ar,sh,lg,env:!!env}), fix = (cat,sh)=>I.push({sev:'fix',cat,sh});
   const f = M.face;
@@ -164,19 +159,23 @@ function evaluate(){
   else if (M.mean < 55) fix('Thiếu sáng','Chế độ đêm');
   const at = Math.abs(M.roll);
   if (M.motion){
-    if (at > 8) red('Máy nghiêng','↻','Xoay máy thẳng lại','Máy nghiêng nhiều quá, anh xoay cho thẳng lại');
+    HY.tilt = HY.tilt ? at > 7 : at > 10;
+    if (HY.tilt) red('Máy nghiêng','↻','Xoay máy thẳng lại','Máy nghiêng nhiều quá, anh xoay cho thẳng lại');
     else if (at > 2) fix('Nghiêng nhẹ',`Tự xoay thẳng ${at.toFixed(0)}°`);
-    if (mode==='full' && M.pitch > 6) red('Cầm máy cao','↓','Hạ máy xuống','Anh hạ máy xuống ngang hông, ngửa nhẹ lên cho chân chị dài ra');
-    if (mode==='half' && Math.abs(M.pitch) > 16) red('Cầm máy lệch', M.pitch>0?'↓':'↑', M.pitch>0?'Hạ máy xuống':'Nâng máy lên', M.pitch>0?'Anh hạ máy xuống ngang ngực chị':'Anh nâng máy lên ngang ngực chị');
-    if (mode==='face' && M.pitch < -10) red('Chụp từ dưới lên','↑','Nâng máy lên','Anh nâng máy lên ngang mắt chị, đừng chụp từ dưới lên');
+    HY.high = mode==='full' && (HY.high ? M.pitch > 6 : M.pitch > 12);
+    if (HY.high) red('Cầm máy cao','↓','Hạ máy xuống','Anh hạ máy xuống ngang hông, ngửa nhẹ lên cho chân chị dài ra');
+    HY.halfOff = mode==='half' && (HY.halfOff ? Math.abs(M.pitch) > 14 : Math.abs(M.pitch) > 20);
+    if (HY.halfOff) red('Cầm máy lệch', M.pitch>0?'↓':'↑', M.pitch>0?'Hạ máy xuống':'Nâng máy lên', M.pitch>0?'Anh hạ máy xuống ngang ngực chị':'Anh nâng máy lên ngang ngực chị');
+    HY.low = mode==='face' && (HY.low ? M.pitch < -10 : M.pitch < -16);
+    if (HY.low) red('Chụp từ dưới lên','↑','Nâng máy lên','Anh nâng máy lên ngang mắt chị, đừng chụp từ dưới lên');
   }
   if (f){
-    if (f.top < 0.015) red('Đầu chạm mép','↑','Chĩa máy lên','Đầu chị sát mép trên, anh chĩa máy lên chút');
+    if (f.top < 0.01) red('Đầu chạm mép','↑','Chĩa máy lên','Đầu chị sát mép trên, anh chĩa máy lên chút');
     else if (mode==='full'){
       const feet = f.top + f.h*7.2;
-      if (feet > 1.03){ if (caps.zoom && (track.getSettings().zoom||1) > caps.zoom.min + .05) fix('Tự thu nhỏ','Tự zoom ra'); else red('Cắt mất chân','↡','Lùi ra 1 bước','Đang cắt mất chân chị, anh lùi ra một bước'); }
-      else if (f.h < .04){ if (caps.zoom && (track.getSettings().zoom||1) < Math.min(caps.zoom.max,4) - .05) fix('Tự phóng to','Tự zoom vào'); else red('Đứng xa','↟','Tiến lại 1 bước','Chị nhỏ quá, anh tiến lại gần một bước'); }
-      else if (feet < .82) fix('Khung lệch','Tự cắt khung');
+      if (feet > 1.05) red('Cắt mất chân','↡','Lùi ra 1 bước','Đang cắt mất chân chị, anh lùi ra một bước');
+      else if (f.h < .028) red('Đứng xa','↟','Tiến lại 1 bước','Chị nhỏ quá, anh tiến lại gần một bước');
+      else if (feet < .8 || f.h < .04) fix('Khung lệch','Tự cắt khung');
     } else if (f.eyeY < .25 || f.eyeY > .45) fix('Khung lệch','Tự căn mắt 1/3');
   }
   return I;
@@ -184,47 +183,68 @@ function evaluate(){
 const reds = I => I.filter(x=>x.sev==='red');
 
 /* ---------- vòng lặp ---------- */
-let lastHint = '', hintT = 0, wasOk = false, autoT = 0, autoHold = 0, lastI = [];
+/* Lời nhắc chỉ đổi khi tình trạng giữ nguyên ~0,7 giây; giọng chỉ đọc đúng dòng đang hiện,
+   cách nhau ít nhất 3,5 giây, và im khi đang có cảnh báo, đang đếm, đang xem ảnh. */
+let shownKey = '', pendKey = '', pendN = 0, spokenKey = '', lastSpeak = 0, voiceHoldUntil = 0, hintT = 0;
+let faceTick = 0, wasOk = false, autoT = 0, autoHold = 0, coolUntil = 0;
+const paused = () => busy || !$('#resSheet').hidden || !$('#setSheet').hidden || !$('#boom').hidden;
 function loop(){
   const v = $('#v'); let tick = 0;
   const step = ts => {
     requestAnimationFrame(step);
-    if (!v.videoWidth || busy || ts - tick < 220) return;
+    if (!v.videoWidth || ts - tick < 220) return;
     tick = ts;
-    M.face = detectFace(v, performance.now());
-    measure(v);
-    const I = evaluate(); lastI = I; render(I);
-    const F = I.filter(x=>x.sev==='fix');
-    if (F.some(x=>x.cat==='Tự thu nhỏ')) zoomBy(1/1.25); else if (F.some(x=>x.cat==='Tự phóng to')) zoomBy(1.25);
+    if (paused()){ stopAuto(); clearTimeout(hintT); return; }
+    try {
+      if ((faceTick = (faceTick+1)%2) === 0 || !faceReady) M.face = detectFace(v, performance.now());
+      measure(v);
+      render(evaluate());
+    } catch(e){ /* bỏ qua một nhịp lỗi, không để treo */ }
   };
   requestAnimationFrame(step);
 }
-function render(I){
-  const R = reds(I), F = I.filter(x=>x.sev==='fix'), ok = !R.length, f = M.face;
-  $('#vfw').classList.toggle('ok', ok); $('#shutter').classList.toggle('ok', ok);
-  const lv = $('#level'); lv.style.transform = `rotate(${(-M.roll).toFixed(1)}deg)`; lv.classList.toggle('ok', Math.abs(M.roll) <= 2);
+function view(I){
+  const R = reds(I), f = M.face, ok = !R.length;
   const closed = f && f.blink > .5, smiling = f && f.smile > .3;
-  let ar, tx, sub = '';
-  if (!ok){ ar = R[0].ar; tx = R[0].sh; if (R.length>1) sub = `còn ${R.length-1} việc nữa`; }
-  else if (closed){ ar = '◔'; tx = 'Đợi chị mở mắt…'; }
-  else if (f && !smiling){ ar = '☺'; tx = 'Chọc chị cười đi anh'; }
-  else if (!f){ ar = '✓'; tx = 'Khung ổn, bấm chụp'; sub = faceReady ? 'chưa thấy mặt chị nên chưa tự chụp' : ''; }
-  else { ar = '✓'; tx = CFG.auto ? 'Đẹp rồi, giữ yên' : 'Đẹp rồi, bấm chụp'; }
-  if (!autoT) $('#hint').innerHTML = `<span class="ar">${ar}</span><span class="tx">${tx}${sub?`<small>${sub}</small>`:''}</span>`;
+  if (!ok) return {key:'r:'+R[0].cat, ok, ar:R[0].ar, tx:R[0].sh, sub: R.length>1 ? `còn ${R.length-1} việc nữa` : '', say:R[0].lg};
+  if (closed) return {key:'closed', ok, ar:'◔', tx:'Đợi chị mở mắt…', sub:'', say:'Đợi chị mở mắt nha'};
+  /* khung đạt là tự chụp luôn, không bắt buộc phải thấy mặt hay phải cười */
+  return {key:'go', ok, ar:'✓', tx: CFG.auto ? 'Đẹp rồi, giữ yên' : 'Đẹp rồi, bấm chụp', sub: CFG.auto && f && !smiling ? 'cười lên một chút càng đẹp' : '', say:''};
+}
+let shown = null;
+function render(I){
+  const vw = view(I), F = I.filter(x=>x.sev==='fix');
+  const lv = $('#level'); lv.style.transform = `rotate(${(-M.roll).toFixed(1)}deg)`; lv.classList.toggle('ok', Math.abs(M.roll) <= 2);
+  /* chống nhảy: chỉ đổi lời nhắc khi giữ nguyên 3 nhịp liên tiếp */
+  if (vw.key === pendKey) pendN++; else { pendKey = vw.key; pendN = 1; }
+  if (!shown || (pendN >= 3 && vw.key !== shownKey)){ shown = vw; shownKey = vw.key; }
+  else if (vw.key === shownKey) shown = vw;
+  const ok = shown.ok;
+  $('#vfw').classList.toggle('ok', ok); $('#shutter').classList.toggle('ok', ok);
+  if (!autoT) $('#hint').innerHTML = `<span class="ar">${shown.ar}</span><span class="tx">${shown.tx}${shown.sub?`<small>${shown.sub}</small>`:''}</span>`;
   $('#fixes').innerHTML = F.map(x=>`<span>Máy tự sửa: ${x.sh}</span>`).join('');
   $('#modeLbl').textContent = (CFG.mode==='auto' ? 'Tự nhận\n' : '') + MODES[mode];
   if (ok && !wasOk){ buzz(60); const vf = $('#vfw'); vf.classList.remove('pulse'); void vf.offsetWidth; vf.classList.add('pulse'); }
   wasOk = ok;
-  const spoken = !ok ? R[0].lg : closed ? 'Đợi chị mở mắt nha' : (f && !smiling) ? 'Đẹp rồi, anh chọc cho chị cười đi' : '';
-  if (spoken !== lastHint){ lastHint = spoken; clearTimeout(hintT); if (spoken) hintT = setTimeout(()=>say(spoken,false), 900); }
-  /* tự chụp: khung xanh + (không thấy mặt hoặc mặt đang cười, mở mắt) giữ ~1,3 giây */
-  const go = ok && CFG.auto && $('#resSheet').hidden && $('#setSheet').hidden && f && smiling && !closed;
+  /* giọng: đọc đúng dòng đang hiện, sau khi dòng đó đứng yên 1 giây */
+  if (shownKey !== spokenKey){
+    clearTimeout(hintT);
+    const k = shownKey, text = shown.say;
+    hintT = setTimeout(()=>{
+      if (k !== shownKey || paused() || autoT) return;
+      const now = Date.now();
+      if (now < voiceHoldUntil || now - lastSpeak < 3500){ spokenKey = ''; return; }
+      spokenKey = k; if (text){ lastSpeak = now; say(text, false); }
+    }, 1000);
+  }
+  /* tự chụp: khung xanh giữ yên ~0,7 giây là chụp (chỉ chờ khi đang nhắm mắt) */
+  const go = ok && shownKey === 'go' && CFG.auto;
   if (go){ if (!autoHold) autoHold = performance.now(); if (!autoT && performance.now() - autoHold > 700 && Date.now() > coolUntil) countdown(); }
-  else { autoHold = 0; if (autoT){ clearTimeout(autoT); autoT = 0; } }
+  else { autoHold = 0; stopAuto(); }
 }
-let coolUntil = 0;
+function stopAuto(){ if (autoT){ clearTimeout(autoT); autoT = 0; } }
 function countdown(){
-  let n = 3;
+  let n = 3; clearTimeout(hintT); voiceHoldUntil = Date.now() + 2500;
   const tick = () => {
     if (!autoT) return;
     if (n === 0){ autoT = 0; capture(true); return; }
@@ -235,7 +255,84 @@ function countdown(){
   autoT = setTimeout(tick, 10);
 }
 
-/* ---------- chụp 5 tấm, chọn tấm đẹp nhất, tự sửa, lưu ---------- */
+
+/* ---------- chân dung: xóa phông bằng tách người khỏi nền, chụp đêm ghép nhiều khung, đánh sáng mặt ---------- */
+let seg = null;
+async function loadSeg(mp, files){
+  try {
+    seg = await mp.ImageSegmenter.createFromOptions(files, {
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite', delegate:'CPU'},
+      runningMode:'IMAGE', outputCategoryMask:true, outputConfidenceMasks:false});
+  } catch(e){ seg = null; }
+}
+/* làm mờ rẻ: thu nhỏ rồi phóng lại vài lần (không dùng bộ lọc blur nặng) */
+function cheapBlur(src, factor){
+  const W = src.width, H = src.height;
+  const a = document.createElement('canvas'); a.width = Math.max(1, Math.round(W/factor)); a.height = Math.max(1, Math.round(H/factor));
+  const ax = a.getContext('2d'); ax.imageSmoothingEnabled = true; ax.imageSmoothingQuality = 'high'; ax.drawImage(src, 0, 0, a.width, a.height);
+  const b = document.createElement('canvas'); b.width = Math.max(1, Math.round(a.width/2)); b.height = Math.max(1, Math.round(a.height/2));
+  const bx = b.getContext('2d'); bx.imageSmoothingQuality = 'high'; bx.drawImage(a, 0, 0, b.width, b.height);
+  ax.clearRect(0, 0, a.width, a.height); ax.drawImage(b, 0, 0, a.width, a.height);
+  const o = document.createElement('canvas'); o.width = W; o.height = H;
+  const ox = o.getContext('2d'); ox.imageSmoothingEnabled = true; ox.imageSmoothingQuality = 'high'; ox.drawImage(a, 0, 0, W, H);
+  return o;
+}
+/* Xóa phông: giữ nét người (tóc, mặt, da, quần áo), làm mờ nền. Trả về null nếu không tách được người. */
+function bokeh(img){
+  if (!seg) return null;
+  let res; try { res = seg.segment(img); } catch(e){ return null; }
+  const m = res && res.categoryMask; if (!m) return null;
+  const mw = m.width, mh = m.height, d = m.getAsUint8Array();
+  const mc = document.createElement('canvas'); mc.width = mw; mc.height = mh;
+  const mx = mc.getContext('2d'), id = mx.createImageData(mw, mh);
+  let person = 0;
+  for (let i=0;i<d.length;i++){ const on = d[i] !== 0; if (on) person++; id.data[i*4+3] = on ? 255 : 0; }
+  try { m.close(); } catch(e){}
+  const share = person / d.length;
+  if (share < .03 || share > .85) return null;
+  mx.putImageData(id, 0, 0);
+  const W = img.width, H = img.height;
+  /* mặt nạ phóng to có làm mềm mép để viền tóc tự nhiên */
+  const mask = document.createElement('canvas'); mask.width = W; mask.height = H;
+  const kx = mask.getContext('2d'); kx.imageSmoothingEnabled = true; kx.imageSmoothingQuality = 'high'; kx.drawImage(cheapBlur(mc, 1.6), 0, 0, W, H);
+  const person2 = document.createElement('canvas'); person2.width = W; person2.height = H;
+  const px = person2.getContext('2d'); px.drawImage(img, 0, 0); px.globalCompositeOperation = 'destination-in'; px.drawImage(mask, 0, 0);
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const ox = out.getContext('2d'); ox.drawImage(cheapBlur(img, 14), 0, 0); ox.drawImage(person2, 0, 0);
+  return out;
+}
+/* Chụp đêm: căn thẳng các khung theo nhau rồi ghép trung bình để bớt nhiễu hạt */
+function grayTiny(cv){ const t = document.createElement('canvas'); t.width = 90; t.height = 160; const x = t.getContext('2d', {willReadFrequently:true}); x.drawImage(cv, 0, 0, 90, 160); const d = x.getImageData(0,0,90,160).data, g = new Float32Array(90*160); for (let i=0,p=0;p<g.length;i+=4,p++) g[p] = d[i]+d[i+1]+d[i+2]; return g; }
+function shiftOf(a, b){
+  let best = [0,0], bs = Infinity;
+  for (let dy=-4; dy<=4; dy++) for (let dx=-4; dx<=4; dx++){
+    let s = 0; for (let y=20; y<140; y+=2) for (let x=12; x<78; x+=2) s += Math.abs(a[y*90+x] - b[(y+dy)*90+x+dx]);
+    if (s < bs){ bs = s; best = [dx, dy]; }
+  }
+  return best;
+}
+function stack(frames){
+  const base = frames[0], W = base.width, H = base.height, g0 = grayTiny(base);
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const x = out.getContext('2d'); x.drawImage(base, 0, 0);
+  frames.slice(1).forEach((f, i) => {
+    const [dx, dy] = shiftOf(g0, grayTiny(f));
+    x.globalAlpha = 1/(i+2); x.drawImage(f, -dx*W/90, -dy*H/160);
+  });
+  x.globalAlpha = 1;
+  return out;
+}
+/* Đánh sáng mặt nhẹ khi mặt tối hơn nền (như đèn hắt sáng của thợ chụp) */
+function faceLight(cv, face){
+  if (!face) return;
+  const W = cv.width, H = cv.height, x = cv.getContext('2d');
+  const cx = face.cx*W, cy = (face.top + face.h*.55)*H, r = Math.max(face.h*H*1.1, 40);
+  const g = x.createRadialGradient(cx, cy, r*.1, cx, cy, r);
+  g.addColorStop(0, 'rgba(255,240,225,.38)'); g.addColorStop(1, 'rgba(255,240,225,0)');
+  x.save(); x.globalCompositeOperation = 'soft-light'; x.fillStyle = g; x.fillRect(0, 0, W, H); x.restore();
+}
+
+/* ---------- chụp 3 tấm, chọn tấm đẹp nhất, tự sửa, lưu ---------- */
 function sharpness(cv){
   const t = document.createElement('canvas'); t.width = 90; t.height = 160; const x = t.getContext('2d', {willReadFrequently:true});
   x.drawImage(cv, 0, 0, 90, 160); const d = x.getImageData(0,0,90,160).data, g = new Float32Array(90*160);
@@ -243,78 +340,104 @@ function sharpness(cv){
   let s=0,q=0,k=0; for (let y=1;y<159;y++) for (let X=1;X<89;X++){ const p=y*90+X, L=4*g[p]-g[p-1]-g[p+1]-g[p-90]-g[p+90]; s+=L; q+=L*L; k++; }
   return q/k-(s/k)**2;
 }
+/* ảnh chụp tối đa 1440 × 2560 để máy xử lý nhanh, không treo */
 function grabFrame(v){
-  const c = cropRect(v), cv = document.createElement('canvas');
-  cv.width = Math.round(c.w); cv.height = Math.round(c.h);
+  const c = cropRect(v), k = Math.min(1, 2560 / c.h), cv = document.createElement('canvas');
+  cv.width = Math.round(c.w*k); cv.height = Math.round(c.h*k);
   cv.getContext('2d').drawImage(v, c.x, c.y, c.w, c.h, 0, 0, cv.width, cv.height);
   return cv;
 }
 const wait = ms => new Promise(r=>setTimeout(r, ms));
+const nextFrame = () => new Promise(r=>requestAnimationFrame(()=>setTimeout(r, 0)));
+const toJpeg = cv => new Promise(res => {
+  if (!cv.toBlob) return res(cv.toDataURL('image/jpeg', .9));
+  cv.toBlob(b => { if (!b) return res(cv.toDataURL('image/jpeg', .9)); const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(cv.toDataURL('image/jpeg', .9)); r.readAsDataURL(b); }, 'image/jpeg', .9);
+});
+function working(on){ $('#hint').innerHTML = on ? '<span class="ar">…</span><span class="tx">Đang lưu ảnh…</span>' : $('#hint').innerHTML; }
 async function capture(auto){
-  if (busy) return; busy = true;
-  const v = $('#v'), I = evaluate(), R = reds(I);
-  const fl = $('#flash'); fl.classList.add('on'); requestAnimationFrame(()=>requestAnimationFrame(()=>fl.classList.remove('on')));
-  coolUntil = Date.now() + 4000;
-  const shots = [];
-  for (let i=0;i<5;i++){ const cv = grabFrame(v); const fc = detectFace(v, performance.now()); shots.push({cv, blink: fc ? fc.blink : 0, sharp: sharpness(cv)}); if (i<4) await wait(110); }
-  const open = shots.filter(s=>s.blink < .5), pool = open.length ? open : shots;
-  const best = pool.reduce((a,b)=> b.sharp > a.sharp ? b : a);
-  const dropped = shots.length - open.length;
-  if (R.length){
-    busy = false;
-    const raw = best.cv.toDataURL('image/jpeg', .92); saveImg(raw, 'goc');
-    const env = R.every(r=>r.env), now = Date.now();
-    if (env){ boom('pout|sun', 'Nhắc nhẹ thôi nè', R[0].lg, true); say('Đã chụp, nhưng ' + R[0].lg.toLowerCase(), false); }
-    else if (now - lastScold > 30000){
-      lastScold = now; const [ic, ln] = draw('s'+CFG.style, SCOLD());
-      const lg = CFG.style ? R[0].lg.replace(/(^|\s)[Aa]nh(?=\s)/g,'$1ní') : R[0].lg;
-      boom(ic, ln, lg); say(`${ln} ${lg}. Chụp lại cho em!`, true);
-    } else { boom('side|#CHƯA ĐẸP', 'Chưa đẹp nha', R[0].lg, true); say(R[0].lg, false); }
-    setThumb(raw);
-    return;
+  if (busy) return; busy = true; stopAuto(); clearTimeout(hintT);
+  try {
+    const v = $('#v'), I = evaluate(), R = reds(I), faceNow = M.face;
+    const fl = $('#flash'); fl.classList.add('on'); requestAnimationFrame(()=>requestAnimationFrame(()=>fl.classList.remove('on')));
+    coolUntil = Date.now() + 4000;
+    const shots = [];
+    for (let i=0;i<3;i++){
+      const fc = faceReady ? detectFace(v, performance.now()) : null;
+      const cv = grabFrame(v);
+      shots.push({cv, blink: fc ? fc.blink : 0, sharp: sharpness(cv)});
+      if (i<2) await wait(140);
+    }
+    working(true); await nextFrame();
+    const open = shots.filter(s=>s.blink < .5), pool = open.length ? open : shots;
+    const best = pool.reduce((a,b)=> b.sharp > a.sharp ? b : a);
+    const dropped = shots.length - open.length;
+    if (R.length){
+      const raw = await toJpeg(best.cv); saveImg(raw, 'goc'); setThumb(raw);
+      voiceHoldUntil = Date.now() + 5000;
+      const env = R.every(r=>r.env), now = Date.now();
+      if (env){ boom('pout|sun', 'Nhắc nhẹ thôi nè', R[0].lg, true); say('Đã chụp, nhưng ' + R[0].lg.charAt(0).toLowerCase() + R[0].lg.slice(1), false); }
+      else if (now - lastScold > 30000){
+        lastScold = now; const [ic, ln] = draw('s'+CFG.style, SCOLD());
+        const lg = CFG.style ? R[0].lg.replace(/(^|\s)[Aa]nh(?=\s)/g,'$1ní') : R[0].lg;
+        boom(ic, ln, lg); say(`${ln} ${lg}. Chụp lại cho em!`, true);
+      } else { boom('side|#CHƯA ĐẸP', 'Chưa đẹp nha', R[0].lg, true); say(R[0].lg, false); }
+      return;
+    }
+    const F = I.filter(x=>x.sev==='fix'), done = F.map(x=>x.sh);
+    let base = best.cv;
+    if (F.some(f=>f.cat==='Thiếu sáng')){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
+    if (CFG.bokeh && (mode==='half' || mode==='face' || faceNow)){ const b = bokeh(base); if (b){ base = b; done.push('Xóa phông'); } await nextFrame(); }
+    const out = fixImage(base, F, faceNow);
+    if (faceNow && M.faceMean < 110){ faceLight(out, faceNow); done.push('Đánh sáng mặt'); }
+    if (CFG.beauty) done.push(['','Làm đẹp tự nhiên','Làm đẹp'][CFG.beauty]);
+    await nextFrame();
+    const edited = await toJpeg(out);
+    lastUri = saveImg(edited, 'dep'); lastEdited = edited; setThumb(edited);
+    await nextFrame();
+    const raw = await toJpeg(best.cv); saveImg(raw, 'goc');
+    $('#best').innerHTML = `<img alt="Tấm đẹp nhất" src="${edited}">`;
+    $('#done').innerHTML = done.map(t=>`<span>${t}</span>`).join('') || '<span>Không cần sửa gì</span>';
+    $('#pickNote').textContent = `Chọn từ 3 tấm vừa chụp${dropped?`, đã loại ${dropped} tấm nhắm mắt`:''}. Ảnh đẹp và bản gốc đã lưu vào thư viện ảnh, album "CamSoVo".`;
+    const [gi, line] = draw('g'+CFG.style, GOOD()); $('#resIcon').innerHTML = sticker(gi, true); $('#resLine').textContent = line;
+    $('#share').hidden = true; $('#resSheet').hidden = false;
+    voiceHoldUntil = Date.now() + 5000; say(line, true);
+  } catch(e){
+    bubble('Chưa lưu được ảnh, anh chụp lại giúp em nha.');
+  } finally {
+    busy = false; shownKey = ''; spokenKey = ''; pendKey = '';
   }
-  /* tự sửa */
-  const F = I.filter(x=>x.sev==='fix'), done = F.map(x=>x.sh);
-  const out = fixImage(best.cv, F);
-  if (CFG.beauty) done.push(['','Làm đẹp tự nhiên','Làm đẹp'][CFG.beauty]);
-  const raw = best.cv.toDataURL('image/jpeg', .92), edited = out.toDataURL('image/jpeg', .92);
-  saveImg(raw, 'goc'); lastUri = saveImg(edited, 'dep'); lastEdited = edited;
-  setThumb(edited);
-  $('#best').innerHTML = `<img alt="Tấm đẹp nhất" src="${edited}">`;
-  $('#done').innerHTML = done.map(t=>`<span>${t}</span>`).join('') || '<span>Không cần sửa gì</span>';
-  $('#pickNote').textContent = `Chọn từ 5 tấm vừa chụp${dropped?`, đã loại ${dropped} tấm nhắm mắt`:''}. Ảnh đẹp và bản gốc đã lưu vào thư viện ảnh, album "CamSoVo".`;
-  const [gi, line] = draw('g'+CFG.style, GOOD()); $('#resIcon').innerHTML = sticker(gi, true); $('#resLine').textContent = line;
-  $('#share').hidden = true; $('#resSheet').hidden = false; say(line, true);
-  busy = false;
 }
-function fixImage(src, F){
+function fixImage(src, F, face){
   const W = src.width, H = src.height, out = document.createElement('canvas'); out.width = W; out.height = H;
   const x = out.getContext('2d');
   let rot = 0, crop = 1, cy = .5, cx = .5;
   if (F.some(f=>f.cat==='Nghiêng nhẹ')) rot = M.roll * Math.PI/180;
-  if (F.some(f=>f.cat==='Khung lệch') && M.face){
-    crop = .86; cx = Math.min(1-crop/2, Math.max(crop/2, M.face.cx));
-    if (mode==='full'){ const feet = Math.min(1, M.face.top + M.face.h*7.2); cy = Math.min(1-crop/2, Math.max(crop/2, feet + .03 - crop/2)); }
-    else cy = Math.min(1-crop/2, Math.max(crop/2, M.face.eyeY - crop/3 + crop/2));
+  if (F.some(f=>f.cat==='Khung lệch') && face){
+    crop = .86; cx = Math.min(1-crop/2, Math.max(crop/2, face.cx));
+    if (mode==='full'){ const feet = Math.min(1, face.top + face.h*7.2); cy = Math.min(1-crop/2, Math.max(crop/2, feet + .03 - crop/2)); }
+    else cy = Math.min(1-crop/2, Math.max(crop/2, face.eyeY - crop/3 + crop/2));
   }
   if (rot) crop = Math.min(crop, 1/(Math.abs(Math.cos(rot)) + Math.abs(Math.sin(rot)) * W/H) * .98) || crop;
   const filt = []; if (F.some(f=>f.cat==='Thiếu sáng')) filt.push('brightness(1.35) contrast(1.05)');
   if (CFG.beauty===1) filt.push('brightness(1.05) saturate(1.1) contrast(1.02)');
   if (CFG.beauty===2) filt.push('brightness(1.1) saturate(1.18) contrast(1.04)');
-  x.save(); x.filter = filt.join(' ') || 'none';
+  x.save(); if (filt.length) x.filter = filt.join(' ');
   x.translate(W/2, H/2); x.rotate(-rot); x.scale(1/crop, 1/crop);
   x.drawImage(src, -cx*W, -cy*H);
   x.restore();
-  if (CFG.beauty){ /* mịn da nhẹ: chồng một lớp mờ rất mỏng */
-    const t = document.createElement('canvas'); t.width = W; t.height = H; const tx = t.getContext('2d');
-    tx.filter = `blur(${Math.round(W/300)}px)`; tx.drawImage(out, 0, 0);
-    x.globalAlpha = CFG.beauty===2 ? .32 : .2; x.drawImage(t, 0, 0); x.globalAlpha = 1;
+  if (CFG.beauty){
+    /* mịn da nhẹ: thu nhỏ 1/6 rồi phóng lại (làm mờ rẻ, không dùng bộ lọc blur nặng), phủ mỏng */
+    const sw = Math.max(1, Math.round(W/6)), sh = Math.max(1, Math.round(H/6));
+    const t = document.createElement('canvas'); t.width = sw; t.height = sh;
+    t.getContext('2d').drawImage(out, 0, 0, sw, sh);
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.globalAlpha = CFG.beauty===2 ? .28 : .16; x.drawImage(t, 0, 0, W, H); x.globalAlpha = 1;
   }
   return out;
 }
 let lastUri = '', lastEdited = '';
 function saveImg(dataUrl, tag){
-  const name = 'CamSoVo_' + new Date().toISOString().replace(/[-:T]/g,'').slice(0,14) + '_' + tag + '.jpg';
+  const name = 'CamSoVo_' + new Date().toISOString().replace(/[-:T.Z]/g,'').slice(0,17) + '_' + tag + '.jpg';
   try { if (A) return A.savePhoto(dataUrl, name) || ''; } catch(e){}
   return '';
 }
@@ -327,6 +450,7 @@ function opts(){
   mk('#oVoice', ['Tự động','Giọng','Chữ'], CFG.vmode, 'vmode');
   mk('#oStyle', ['Dịu dàng','Hợp trend'], CFG.style, 'style');
   mk('#oBeauty', ['Tắt','Tự nhiên','Đẹp hơn'], CFG.beauty, 'beauty');
+  mk('#oBokeh', ['Tự động','Tắt'], CFG.bokeh?0:1, 'bokeh');
   mk('#oAuto', ['Bật','Tắt'], CFG.auto?0:1, 'auto');
 }
 $('#setBtn').addEventListener('click', ()=>{ opts(); $('#setSheet').hidden = false; });
@@ -336,6 +460,7 @@ $('#setSheet').addEventListener('click', e=>{
   const key = b.parentElement.dataset.key, i = +b.dataset.i;
   if (key==='mode') CFG.mode = ['auto','full','half','face'][i];
   else if (key==='auto') CFG.auto = i===0;
+  else if (key==='bokeh') CFG.bokeh = i===0 ? 1 : 0;
   else CFG[key] = i;
   if (key==='vmode' && !voiceOn()) hush();
   save(); opts();
