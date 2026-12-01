@@ -353,6 +353,30 @@ const toJpeg = cv => new Promise(res => {
   if (!cv.toBlob) return res(cv.toDataURL('image/jpeg', .9));
   cv.toBlob(b => { if (!b) return res(cv.toDataURL('image/jpeg', .9)); const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(cv.toDataURL('image/jpeg', .9)); r.readAsDataURL(b); }, 'image/jpeg', .9);
 });
+/* Ảnh tĩnh độ phân giải đầy đủ của camera (takePhoto) thay cho ảnh cắt từ video.
+   Cắt đúng khung 9:16 như khung ngắm; xoay nếu ảnh trả về nằm ngang. */
+let imgCap = null;
+async function stillPhoto(v){
+  try {
+    if (!('ImageCapture' in window) || !track) return null;
+    imgCap = imgCap || new ImageCapture(track);
+    const shot = imgCap.takePhoto().catch(()=>null);
+    const blob = await Promise.race([shot, wait(3500).then(()=>null)]);
+    if (!blob) return null;
+    const bmp = await createImageBitmap(blob);
+    const W = bmp.width, H = bmp.height, rotate = (v.videoWidth < v.videoHeight) !== (W < H);
+    const sw = rotate ? H : W, sh = rotate ? W : H, r = 9/16;
+    let cw, ch; if (sw/sh > r){ ch = sh; cw = ch*r; } else { cw = sw; ch = cw/r; }
+    const k = Math.min(1, 3200/ch), cv = document.createElement('canvas');
+    cv.width = Math.round(cw*k); cv.height = Math.round(ch*k);
+    const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high';
+    x.save(); x.scale(k, k); x.translate(-(sw-cw)/2, -(sh-ch)/2);
+    if (rotate){ x.translate(sw, 0); x.rotate(Math.PI/2); }
+    x.drawImage(bmp, 0, 0); x.restore();
+    if (bmp.close) bmp.close();
+    return cv;
+  } catch(e){ return null; }
+}
 function working(on){ $('#hint').innerHTML = on ? '<span class="ar">…</span><span class="tx">Đang lưu ảnh…</span>' : $('#hint').innerHTML; }
 async function capture(auto){
   if (busy) return; busy = true; stopAuto(); clearTimeout(hintT);
@@ -385,7 +409,11 @@ async function capture(auto){
     }
     const F = I.filter(x=>x.sev==='fix'), done = F.map(x=>x.sh);
     let base = best.cv;
-    if (F.some(f=>f.cat==='Thiếu sáng')){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
+    const dark = F.some(f=>f.cat==='Thiếu sáng');
+    /* đủ sáng: lấy ảnh tĩnh nét nhất của camera (máy 200MP như Z Fold7 nét hơn hẳn ảnh cắt từ video) */
+    if (!dark && !(best.blink >= .5)){ const hi = await stillPhoto(v); if (hi){ base = hi; done.push('Ảnh gốc độ phân giải cao'); } }
+    if (dark){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
+    const orig = base;
     if (CFG.bokeh && (mode==='half' || mode==='face' || faceNow)){ const b = bokeh(base); if (b){ base = b; done.push('Xóa phông'); } await nextFrame(); }
     const out = fixImage(base, F, faceNow);
     if (faceNow && M.faceMean < 110){ faceLight(out, faceNow); done.push('Đánh sáng mặt'); }
@@ -394,7 +422,7 @@ async function capture(auto){
     const edited = await toJpeg(out);
     lastUri = saveImg(edited, 'dep'); lastEdited = edited; setThumb(edited);
     await nextFrame();
-    const raw = await toJpeg(best.cv); saveImg(raw, 'goc');
+    const raw = await toJpeg(orig); saveImg(raw, 'goc');
     $('#best').innerHTML = `<img alt="Tấm đẹp nhất" src="${edited}">`;
     $('#done').innerHTML = done.map(t=>`<span>${t}</span>`).join('') || '<span>Không cần sửa gì</span>';
     $('#pickNote').textContent = `Chọn từ 3 tấm vừa chụp${dropped?`, đã loại ${dropped} tấm nhắm mắt`:''}. Ảnh đẹp và bản gốc đã lưu vào thư viện ảnh, album "CamSoVo".`;
