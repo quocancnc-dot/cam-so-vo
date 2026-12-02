@@ -6,7 +6,7 @@ const A = window.Android || null;                    /* cầu nối sang Android
 const MODES = {full:'Toàn thân', half:'Nửa người', face:'Cận mặt'};
 
 /* ---------- cài đặt (nhớ trong máy) ---------- */
-const CFG = Object.assign({mode:'auto', vmode:0, style:1, beauty:1, auto:true, bokeh:1}, load());
+const CFG = Object.assign({mode:'auto', vmode:0, style:1, beauty:1, auto:true, bokeh:1, recipe:'auto'}, load());
 function load(){ try { return JSON.parse(localStorage.getItem('csv_cfg') || '{}'); } catch(e){ return {}; } }
 function save(){ try { localStorage.setItem('csv_cfg', JSON.stringify(CFG)); } catch(e){} }
 
@@ -66,10 +66,10 @@ async function startCamera(){
 async function tune(){
   if (!track || !track.applyConstraints) return;
   const adv = {};
-  if (caps.exposureCompensation){ const ec = caps.exposureCompensation; adv.exposureCompensation = Math.max(ec.min, Math.min(ec.max, M.mean < 55 ? 0.7 : -0.3)); }
   if (caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
   if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
   try { await track.applyConstraints({advanced:[adv]}); } catch(e){}
+  recApplied = ''; camApply();
 }
 function specTable(){
   const st = track ? track.getSettings() : {};
@@ -79,7 +79,9 @@ function specTable(){
     ['Bù sáng', caps.exposureCompensation ? `${(+caps.exposureCompensation.min).toFixed(1)} đến +${(+caps.exposureCompensation.max).toFixed(1)} EV` : 'tự động'],
     ['Lấy nét', caps.focusMode ? caps.focusMode.join(', ') : 'tự động'],
     ['Đèn flash', caps.torch ? 'có' : 'không dùng'],
-    ['Đã tự cài', 'giảm sáng −0,3 · lấy nét liên tục · chụp 3 tấm chọn 1 · xóa phông chân dung · ghép khung khi tối']
+    ['Cân bằng trắng (K)', caps.colorTemperature ? `${caps.colorTemperature.min} – ${caps.colorTemperature.max}K` : 'tự động (công thức chỉnh màu sau khi chụp)'],
+    ['ISO / tốc độ chỉnh tay', caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime ? 'có' : 'không (máy tự động)'],
+    ['Đã tự cài', 'bù sáng theo công thức · lấy nét liên tục · chụp 3 tấm chọn 1 · xóa phông chân dung · ghép khung khi tối']
   ];
   $('#spec').innerHTML = rows.map(r=>`<tr><td>${r[0]}</td><td>${String(r[1]).replace(/[<>&]/g,'')}</td></tr>`).join('');
 }
@@ -131,9 +133,11 @@ function measure(v){
   const c = cropRect(v);
   sctx.drawImage(v, c.x, c.y, c.w, c.h, 0, 0, 72, 128);
   const d = sctx.getImageData(0,0,72,128).data, n = 72*128, g = new Float32Array(n);
-  let s=0, q=0, top=0, tn=0, cen=0, cn=0;
-  for (let i=0,p=0;p<n;i+=4,p++){ const l = .299*d[i]+.587*d[i+1]+.114*d[i+2]; g[p]=l; s+=l; q+=l*l;
-    const y = (p/72)|0, x = p%72; if (y<32){top+=l;tn++;} if (y>40&&y<90&&x>18&&x<54){cen+=l;cn++;} }
+  let s=0, q=0, top=0, tn=0, cen=0, cn=0, hot=0; const ta=[0,0,0], aa=[0,0,0];
+  for (let i=0,p=0;p<n;i+=4,p++){ const l = .299*d[i]+.587*d[i+1]+.114*d[i+2]; g[p]=l; s+=l; q+=l*l; if (l>235) hot++;
+    aa[0]+=d[i]; aa[1]+=d[i+1]; aa[2]+=d[i+2];
+    const y = (p/72)|0, x = p%72; if (y<32){top+=l;tn++; ta[0]+=d[i]; ta[1]+=d[i+1]; ta[2]+=d[i+2];} if (y>40&&y<90&&x>18&&x<54){cen+=l;cn++;} }
+  M.rgbTop = ta.map(v=>v/tn); M.rgb = aa.map(v=>v/n); M.hot = hot/n;
   let ls=0, lq=0, k=0;
   for (let y=1;y<127;y++) for (let x=1;x<71;x++){ const p=y*72+x, L=4*g[p]-g[p-1]-g[p+1]-g[p-72]-g[p+72]; ls+=L; lq+=L*L; k++; }
   M.mean = s/n; M.sd = Math.sqrt(Math.max(0,q/n-M.mean*M.mean)); M.lap = lq/k-(ls/k)**2; M.top = top/tn; M.center = cen/cn;
@@ -144,6 +148,66 @@ function measure(v){
   const hazy = M.sd < 30 && M.lap < 18 && M.mean > 60 && M.mean < 215;
   if (hazy){ if (!M.dirtySince) M.dirtySince = Date.now(); } else M.dirtySince = 0;
   M.dirty = !!M.dirtySince && Date.now() - M.dirtySince > 2500;
+}
+
+
+/* ---------- công thức chụp: chọn, tự chọn theo cảnh, xem trước, cài vào camera ---------- */
+let recId = 'moc', camEVok = false, camWBok = false, camManualOk = false, recApplied = '', recPend = '', recPendN = 0, recT = 0;
+const curRecipe = () => RECIPE_BY_ID[recId];
+function recLabel(){ return (CFG.recipe === 'auto' ? 'Tự động: ' : '') + curRecipe().name; }
+function showPreview(){
+  const p = previewCSS(curRecipe(), camEVok);
+  $('#v').style.filter = p.filter;
+  const w = $('#toneWarm'); w.style.background = p.warm >= 0 ? '#ff8a1e' : '#1e7bff'; w.style.opacity = Math.min(.45, Math.abs(p.warm) * .9).toFixed(2);
+  const t = $('#toneTint'); t.style.background = p.tint >= 0 ? '#ff3b9a' : '#2ecc40'; t.style.opacity = Math.min(.35, Math.abs(p.tint) * .9).toFixed(2);
+  $('#toneVig').style.opacity = Math.min(.9, p.vig * 1.6).toFixed(2);
+  $('#recBtn').textContent = recLabel();
+}
+/* Cài thông số vào camera một lần mỗi khi đổi công thức (không chỉnh liên tục để tránh treo hình) */
+async function camApply(){
+  const R = curRecipe(); if (!track || !track.applyConstraints || recApplied === R.id) return;
+  recApplied = R.id;
+  const adv = {};
+  if (caps.exposureCompensation){ const ec = caps.exposureCompensation; adv.exposureCompensation = Math.max(ec.min, Math.min(ec.max, R.ev != null ? R.ev : -0.3)); camEVok = true; }
+  if (R.wb && caps.colorTemperature && caps.whiteBalanceMode && caps.whiteBalanceMode.includes('manual')){
+    adv.whiteBalanceMode = 'manual'; adv.colorTemperature = Math.max(caps.colorTemperature.min, Math.min(caps.colorTemperature.max, R.wb)); camWBok = true;
+  } else { camWBok = false; if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous'; }
+  /* ISO / tốc độ chỉ áp khi chọn tay công thức có ghi rõ và máy cho chỉnh tay */
+  const manual = CFG.recipe !== 'auto' && (R.iso || R.s) && caps.exposureMode && caps.exposureMode.includes('manual') && caps.exposureTime;
+  if (manual){ adv.exposureMode = 'manual'; if (R.s) adv.exposureTime = Math.max(caps.exposureTime.min, Math.min(caps.exposureTime.max, 10000 / R.s)); if (R.iso && caps.iso) adv.iso = Math.max(caps.iso.min, Math.min(caps.iso.max, R.iso)); camManualOk = true; }
+  else { camManualOk = false; if (caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous'; }
+  try { await track.applyConstraints({advanced:[adv]}); } catch(e){ camEVok = false; camWBok = false; }
+  showPreview();
+}
+function setRecipe(id, fromAuto){
+  if (!RECIPE_BY_ID[id] || id === recId) return;
+  recId = id; showPreview();
+  clearTimeout(recT); recT = setTimeout(camApply, fromAuto ? 300 : 50);
+}
+/* Tự động: chỉ đổi khi cảnh mới giữ nguyên ~1,5 giây */
+function autoPick(){
+  if (CFG.recipe !== 'auto') return;
+  const id = autoRecipe(M);
+  if (id === recPend) recPendN++; else { recPend = id; recPendN = 1; }
+  if (recPendN >= 7) setRecipe(id, true);
+}
+function recSheet(){
+  const cur = CFG.recipe;
+  $('#recList').innerHTML = `<button type="button" class="rc auto" data-id="auto" aria-pressed="${cur==='auto'}"><b>Tự động</b><span>Máy nhìn cảnh rồi tự chọn công thức hợp nhất</span></button>` +
+    RECIPE_GROUPS.map((g, gi) => `<div class="lbl">${g}</div><div class="rgrid">` + RECIPES.filter(r => r.g === gi).map(r => {
+      const p = previewCSS(r, false), sw = r.mono ? 'linear-gradient(135deg,#eee,#222)' : `linear-gradient(135deg, hsl(${200 - p.warm*160},${Math.round(40 + ((r.sat||0)+(r.vib||0))*.4)}%,${Math.round(55 + (r.bri||0)*.4 + (r.exp||0)*.3)}%), hsl(${30 + p.warm*20 + p.tint*-40},70%,${Math.round(45 - (r.con||0)*.3)}%))`;
+      return `<button type="button" class="rc" data-id="${r.id}" aria-pressed="${cur===r.id}"><i style="background:${sw}"></i><b>${r.name}</b><span>${recSpec(r)}</span></button>`;
+    }).join('') + '</div>').join('');
+}
+function recSpec(r){
+  const a = [];
+  if (r.ev != null) a.push(`EV ${r.ev > 0 ? '+' : ''}${r.ev}`);
+  if (r.wb) a.push(`WB ${r.wb}K`);
+  if (r.s) a.push(`S 1/${r.s}`);
+  if (r.temp) a.push(`Nhiệt ${r.temp > 0 ? '+' : ''}${r.temp}`);
+  if (r.con) a.push(`Tương phản ${r.con > 0 ? '+' : ''}${r.con}`);
+  if (r.mono) a.push('Đen trắng');
+  return a.slice(0, 3).join(' · ');
 }
 
 /* ---------- chấm: đỏ = phải nhắc, vàng = máy tự sửa ---------- */
@@ -187,7 +251,7 @@ const reds = I => I.filter(x=>x.sev==='red');
    cách nhau ít nhất 3,5 giây, và im khi đang có cảnh báo, đang đếm, đang xem ảnh. */
 let shownKey = '', pendKey = '', pendN = 0, spokenKey = '', lastSpeak = 0, voiceHoldUntil = 0, hintT = 0;
 let faceTick = 0, wasOk = false, autoT = 0, autoHold = 0, coolUntil = 0;
-const paused = () => busy || !$('#resSheet').hidden || !$('#setSheet').hidden || !$('#boom').hidden;
+const paused = () => busy || !$('#resSheet').hidden || !$('#setSheet').hidden || !$('#recSheet').hidden || !$('#boom').hidden;
 function loop(){
   const v = $('#v'); let tick = 0;
   const step = ts => {
@@ -199,6 +263,7 @@ function loop(){
       if ((faceTick = (faceTick+1)%2) === 0 || !faceReady) M.face = detectFace(v, performance.now());
       measure(v);
       render(evaluate());
+      autoPick();
     } catch(e){ /* bỏ qua một nhịp lỗi, không để treo */ }
   };
   requestAnimationFrame(step);
@@ -412,10 +477,12 @@ async function capture(auto){
     const dark = F.some(f=>f.cat==='Thiếu sáng');
     /* đủ sáng: lấy ảnh tĩnh nét nhất của camera (máy 200MP như Z Fold7 nét hơn hẳn ảnh cắt từ video) */
     if (!dark && !(best.blink >= .5)){ const hi = await stillPhoto(v); if (hi){ base = hi; done.push('Ảnh gốc độ phân giải cao'); } }
-    if (dark){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
+    if (dark || (curRecipe().stack && M.mean < 70)){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
     const orig = base;
     if (CFG.bokeh && (mode==='half' || mode==='face' || faceNow)){ const b = bokeh(base); if (b){ base = b; done.push('Xóa phông'); } await nextFrame(); }
     const out = fixImage(base, F, faceNow);
+    const RC = curRecipe(); await nextFrame();
+    applyRecipe(out, RC, {extraTemp: camWBok ? 0 : wbToTemp(RC.wb)}); done.push('Công thức: ' + RC.name);
     if (faceNow && M.faceMean < 110){ faceLight(out, faceNow); done.push('Đánh sáng mặt'); }
     if (CFG.beauty) done.push(['','Làm đẹp tự nhiên','Làm đẹp'][CFG.beauty]);
     await nextFrame();
@@ -482,6 +549,15 @@ function opts(){
   mk('#oAuto', ['Bật','Tắt'], CFG.auto?0:1, 'auto');
 }
 $('#setBtn').addEventListener('click', ()=>{ opts(); $('#setSheet').hidden = false; });
+$('#recBtn').addEventListener('click', ()=>{ recSheet(); $('#recSheet').hidden = false; });
+$('#recClose').addEventListener('click', ()=>{ $('#recSheet').hidden = true; });
+$('#recList').addEventListener('click', e=>{
+  const b = e.target.closest('.rc'); if (!b) return;
+  CFG.recipe = b.dataset.id; save();
+  if (CFG.recipe === 'auto'){ recPend = ''; recPendN = 0; const id = autoRecipe(M); recId = ''; setRecipe(id, true); }
+  else setRecipe(CFG.recipe, false);
+  $('#recSheet').hidden = true; bubble('Công thức: ' + recLabel());
+});
 $('#setClose').addEventListener('click', ()=>{ $('#setSheet').hidden = true; });
 $('#setSheet').addEventListener('click', e=>{
   const b = e.target.closest('.opt button'); if (!b) return;
@@ -510,5 +586,6 @@ $('#startBtn').addEventListener('click', startCamera);
 window.onCameraPermission = ok => { if (ok) startCamera(); };
 
 $('#startIcon').innerHTML = sticker('love|camera', true);
+recId = CFG.recipe !== 'auto' && RECIPE_BY_ID[CFG.recipe] ? CFG.recipe : 'moc'; showPreview();
 startCamera();
 })();

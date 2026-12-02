@@ -76,6 +76,17 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .start[hidden]{display:none}
 .start .bIcon{animation:none}
 @media(prefers-reduced-motion:reduce){.bIcon{animation:none}.vfw.pulse{animation:none}}
+/* công thức */
+.tone{position:absolute;inset:0;pointer-events:none;mix-blend-mode:soft-light;opacity:0}
+.tone.vig{mix-blend-mode:normal;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(0,0,0,.7) 100%)}
+.recrow{display:flex;justify-content:center;padding:10px 12px 0}
+.recbtn{min-height:40px;max-width:100%;padding:4px 16px;border-radius:20px;border:1px solid #444;background:#1c1c20;color:#ffd23f;font:700 14px system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc{display:grid;grid-template-columns:36px minmax(0,1fr);grid-template-rows:auto auto;column-gap:10px;text-align:left;width:100%;min-height:54px;padding:8px 10px;border-radius:12px;border:1px solid #2c2c32;background:#17171b;color:#eee;font:14px system-ui,sans-serif}
+.rc i{grid-row:1/3;width:36px;height:36px;border-radius:9px;align-self:center}
+.rc b{font-weight:700}.rc span{color:#999;font-size:12px}
+.rc[aria-pressed=true]{border-color:#ffd23f;background:#2a2410}
+.rc.auto{grid-template-columns:1fr;margin-bottom:4px}
+.rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
 /* máy gập mở ra (Z Fold) hoặc máy tính bảng: chữ to hơn cho dễ đọc */
 @media(min-width:700px){.hint .tx{font-size:28px}.hint .ar{font-size:44px}.hint small{font-size:16px}.bLine{font-size:30px}.bFix{font-size:18px}.fixes span{font-size:15px}.shutter{width:92px;height:92px}.bIcon{width:220px;height:220px}}
 </style>
@@ -85,6 +96,7 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   <div class="top"><span>Cam Sợ Vợ</span><button type="button" class="tbtn" id="setBtn">Cài đặt</button></div>
   <div class="vfw" id="vfw">
     <video id="v" playsinline muted autoplay></video>
+    <div class="tone" id="toneWarm"></div><div class="tone" id="toneTint"></div><div class="tone vig" id="toneVig"></div>
     <div class="grid"></div>
     <div class="level" id="level"></div>
     <div class="hint" id="hint"><span class="ar">…</span><span class="tx">Đang mở camera</span></div>
@@ -93,6 +105,7 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
     <div class="flash" id="flash"></div>
     <div class="boom" id="boom" hidden><div class="bIcon" id="bIcon"></div><div class="bTag" id="bTag">CẢNH BÁO ẢNH XẤU</div><div class="bLine" id="bLine"></div><div class="bFix" id="bFix"></div></div>
   </div>
+  <div class="recrow"><button type="button" class="recbtn" id="recBtn">Tự động</button></div>
   <div class="bar">
     <button type="button" class="thumb" id="thumb" aria-label="Tấm đẹp nhất vừa chụp">Ảnh</button>
     <button type="button" class="shutter" id="shutter" aria-label="Chụp"></button>
@@ -114,6 +127,13 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   <button type="button" class="bigbtn" id="setClose" style="margin-top:auto">Xong</button>
 </div>
 
+<div class="sheet" id="recSheet" hidden>
+  <h3>Công thức chụp</h3>
+  <p class="muted">Chọn một công thức, hoặc để Tự động cho máy tự chọn theo cảnh. Thông số nào camera cho chỉnh thì cài vào camera, còn lại máy tự chỉnh màu ngay sau khi chụp.</p>
+  <div id="recList"></div>
+  <button type="button" class="bigbtn alt" id="recClose" style="margin-top:8px">Đóng</button>
+</div>
+
 <div class="sheet" id="resSheet" hidden>
   <div class="resTop"><span id="resIcon" class="resIcon"></span><div><h3>Tấm đẹp nhất</h3><p class="muted" id="resLine"></p></div></div>
   <div class="best" id="best"></div>
@@ -131,6 +151,7 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 </div>
 
 <script src="stickers.js"></script>
+<script src="recipes.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
