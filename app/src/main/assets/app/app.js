@@ -45,23 +45,50 @@ function boom(code, line, fix, soft){
 }
 
 /* ---------- camera ---------- */
+/* Sửa lỗi "dính hình cũ": luôn tắt luồng camera cũ trước khi mở luồng mới,
+   tắt camera khi app ra nền và mở lại khi quay vào, có bộ canh tự mở lại khi hình đứng yên. */
+let stream = null, starting = false, booted = false, lastT = -1, stillSince = 0;
+function stopCamera(){
+  try { if (stream) stream.getTracks().forEach(t=>t.stop()); } catch(e){}
+  stream = null; track = null;
+  const v = $('#v'); if (v){ try { v.pause(); } catch(e){} v.srcObject = null; }
+}
 async function startCamera(){
+  if (starting) return; starting = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}});
+    stopCamera();
+    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}});
     const v = $('#v'); v.srcObject = stream; await v.play();
     track = stream.getVideoTracks()[0];
+    track.addEventListener('ended', ()=>{ if (!document.hidden) setTimeout(startCamera, 300); });
     try { caps = track.getCapabilities ? track.getCapabilities() : {}; } catch(e){ caps = {}; }
     await tune();
     $('#start').hidden = true;
+    lastT = -1; stillSince = Date.now();
     specTable();
-    loop();
-    loadFace();
-    setTimeout(()=>{ bubble('Nhớ lau ống kính phía sau trước khi chụp nha anh!'); say('Chào anh. Em cài máy xong rồi. Nhớ lau ống kính phía sau nha. Anh cứ giơ máy lên, em nhắc gì làm nấy, khung xanh là em tự chụp luôn.', true); }, 600);
+    if (!booted){
+      booted = true;
+      loop();
+      loadFace();
+      setTimeout(()=>{ bubble('Nhớ lau ống kính phía sau trước khi chụp nha anh!'); say('Chào anh. Em cài máy xong rồi. Nhớ lau ống kính phía sau nha. Anh cứ giơ máy lên, em nhắc gì làm nấy, khung xanh là em tự chụp luôn.', true); }, 600);
+    }
   } catch(e){
+    stopCamera();
     $('#start').hidden = false;
     $('#startMsg').textContent = 'Chưa mở được camera. Anh bấm "Mở camera" và chọn Cho phép. Nếu đã từ chối, vào Cài đặt điện thoại > Ứng dụng > Cam Sợ Vợ > Quyền > Camera.';
-  }
+  } finally { starting = false; }
 }
+/* bộ canh: hình không chạy quá 2,5 giây (đứng khung) hoặc luồng đã tắt thì mở lại camera */
+setInterval(()=>{
+  if (document.hidden || starting || busy || !booted) return;
+  const v = $('#v');
+  if (!track || track.readyState === 'ended'){ startCamera(); return; }
+  if (v.currentTime !== lastT){ lastT = v.currentTime; stillSince = Date.now(); return; }
+  if (Date.now() - stillSince > 2500){ stillSince = Date.now(); startCamera(); }
+}, 800);
+document.addEventListener('visibilitychange', ()=>{ if (document.hidden) stopCamera(); else if (booted) startCamera(); });
+window.onAppPause = () => stopCamera();
+window.onAppResume = () => { if (booted) startCamera(); };
 /* tự cài thông số: giảm sáng nhẹ, lấy nét liên tục, zoom theo kiểu ảnh */
 async function tune(){
   if (!track || !track.applyConstraints) return;
@@ -418,30 +445,6 @@ const toJpeg = cv => new Promise(res => {
   if (!cv.toBlob) return res(cv.toDataURL('image/jpeg', .9));
   cv.toBlob(b => { if (!b) return res(cv.toDataURL('image/jpeg', .9)); const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(cv.toDataURL('image/jpeg', .9)); r.readAsDataURL(b); }, 'image/jpeg', .9);
 });
-/* Ảnh tĩnh độ phân giải đầy đủ của camera (takePhoto) thay cho ảnh cắt từ video.
-   Cắt đúng khung 9:16 như khung ngắm; xoay nếu ảnh trả về nằm ngang. */
-let imgCap = null;
-async function stillPhoto(v){
-  try {
-    if (!('ImageCapture' in window) || !track) return null;
-    imgCap = imgCap || new ImageCapture(track);
-    const shot = imgCap.takePhoto().catch(()=>null);
-    const blob = await Promise.race([shot, wait(3500).then(()=>null)]);
-    if (!blob) return null;
-    const bmp = await createImageBitmap(blob);
-    const W = bmp.width, H = bmp.height, rotate = (v.videoWidth < v.videoHeight) !== (W < H);
-    const sw = rotate ? H : W, sh = rotate ? W : H, r = 9/16;
-    let cw, ch; if (sw/sh > r){ ch = sh; cw = ch*r; } else { cw = sw; ch = cw/r; }
-    const k = Math.min(1, 3200/ch), cv = document.createElement('canvas');
-    cv.width = Math.round(cw*k); cv.height = Math.round(ch*k);
-    const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high';
-    x.save(); x.scale(k, k); x.translate(-(sw-cw)/2, -(sh-ch)/2);
-    if (rotate){ x.translate(sw, 0); x.rotate(Math.PI/2); }
-    x.drawImage(bmp, 0, 0); x.restore();
-    if (bmp.close) bmp.close();
-    return cv;
-  } catch(e){ return null; }
-}
 function working(on){ $('#hint').innerHTML = on ? '<span class="ar">…</span><span class="tx">Đang lưu ảnh…</span>' : $('#hint').innerHTML; }
 async function capture(auto){
   if (busy) return; busy = true; stopAuto(); clearTimeout(hintT);
@@ -475,8 +478,6 @@ async function capture(auto){
     const F = I.filter(x=>x.sev==='fix'), done = F.map(x=>x.sh);
     let base = best.cv;
     const dark = F.some(f=>f.cat==='Thiếu sáng');
-    /* đủ sáng: lấy ảnh tĩnh nét nhất của camera (máy 200MP như Z Fold7 nét hơn hẳn ảnh cắt từ video) */
-    if (!dark && !(best.blink >= .5)){ const hi = await stillPhoto(v); if (hi){ base = hi; done.push('Ảnh gốc độ phân giải cao'); } }
     if (dark || (curRecipe().stack && M.mean < 70)){ base = stack([best.cv].concat(shots.filter(s=>s!==best).map(s=>s.cv))); done.push('Ghép 3 khung bớt nhiễu'); await nextFrame(); }
     const orig = base;
     if (CFG.bokeh && (mode==='half' || mode==='face' || faceNow)){ const b = bokeh(base); if (b){ base = b; done.push('Xóa phông'); } await nextFrame(); }

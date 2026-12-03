@@ -168,8 +168,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        super.onPause();
         if (tts != null) tts.stop();
+        // Tắt camera khi app ra nền (mở Zalo, tắt màn hình...) để khi quay lại không dính hình cũ
+        if (web != null) web.evaluateJavascript("window.onAppPause&&window.onAppPause()", null);
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.onResume();
+            web.evaluateJavascript("window.onAppResume&&window.onAppResume()", null);
+        }
+        hideBars();
     }
 
     @Override
